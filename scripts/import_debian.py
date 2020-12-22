@@ -10,27 +10,33 @@
 # not documented but is based on Debian's variant of RFC822. See
 # active/00boilerplate and scripts/filter-active.py in that repository.
 
+import argparse
 from debian import deb822
 from enum import Enum
 import glob
-import itertools
 import os.path
 import re
 import shutil
-import subprocess
 import sys
 
 import kernel_sec.branch
 import kernel_sec.issue
 
+from libs.debiandistinfo import DebianDistInfo
+from libs.debiankernelreleases import DebianKernelReleases
+from libs.gitrepo import GitRepo
+from libs.tagver import dpkg_version_cmp, strip_from_hyphen, version_from_vtag
 
+DEBIAN_KERNELSEC_REPO_URI = 'https://salsa.debian.org/kernel-team/kernel-sec.git'
 IMPORT_DIR = 'import/debian'
+KERNEL_REPO_DIR = '../kernel'
 
 LINE_BREAK_RE = re.compile(r'\n\s*')
 COMMA_SEP_RE = re.compile(r',\s*')
 BRANCH_RE = re.compile(
     r'^(?:(?P<mainline>upstream)'
-    r'|(?P<base_ver>[\d.]+)-(?:upstream-stable|(?P<debian>\w+-security)))$')
+    r'|(?P<base_ver>[\d.]+)-(?:upstream-stable|(?P<debian>\w+(-security)?)))$'
+)
 COMMENT_RE = re.compile(r'^(\w+)>\s+(.*)$')
 STATUS_RE = re.compile(r'^\s*(?P<state>\S*)'
                        r'(?:\s*\((?P<version>(\S*,\s*)*\S*\s*)\))?'
@@ -42,48 +48,11 @@ class BranchFormat(Enum):
     STANDARD = 1
     PATCH_QUEUE = 2
 
-
-# Match sequence of decimal digits (sorted numerically) or any other
-# single character
-DPKG_VERSION_PART_RE = re.compile(r'\d+|.')
-
-
 # ------------------------------------------------------------------------------
-# Compare two dpkg version strings.  This makes no attempt to detect
-# invalid version strings.
 
-def dpkg_version_cmp(left, right):
-    def version_parts(ver):
-        # Add any implicit epoch
-        if ':' not in ver:
-            ver = '0:' + ver
-
-        for part in DPKG_VERSION_PART_RE.findall(ver):
-            # ~ sorts before anything, including empty string
-            if part == '~':
-                yield (0,)
-            # Decimal digits are sorted numerically, and before any
-            # other characters except ~
-            if part.isdigit():
-                yield (1, int(part))
-            # Letters are sorted lexically, after digits
-            if part.isalpha():
-                yield (2, part)
-            # Remaining characters are sorted lexically, after letters
-            yield (3, part)
-
-    for lpart, rpart in itertools.zip_longest(version_parts(left),
-                                              version_parts(right),
-                                              # empty string sorts like 0
-                                              fillvalue=(1, 0)):
-        if lpart != rpart:
-            return -1 if lpart < rpart else 1
-    return 0
-
-# ------------------------------------------------------------------------------
 
 def bug_url(ref):
-
+    """Convert bug number to URL of entry in Debian bugs site."""
     try:
         bug_nr = int(ref)
     except ValueError:
@@ -97,46 +66,60 @@ def bug_url(ref):
 
 
 class App:
-
+    """Import CVE data from Debian"""
 
     def __init__(self):
+        self.config = self.get_config()
+
         self.branches = {
             branch['short_name']: branch
             for branch in kernel_sec.branch.get_live_branches(
                     kernel_sec.branch.get_remotes([]))
         }
 
+        self.debian_dist_info = DebianDistInfo(self.branches, verbose=self.config.verbose)
+        self.debian_kernel_releases = DebianKernelReleases()
+
         # Remove obsolete Subversion working directory
         if os.path.isdir(IMPORT_DIR + '/.svn'):
             shutil.rmtree(IMPORT_DIR)
 
-        # Create/update Git repository
-        os.makedirs(IMPORT_DIR, 0o777, exist_ok=True)
-        if os.path.isdir(IMPORT_DIR + '/.git'):
-            subprocess.check_call(['git', 'pull'], cwd=IMPORT_DIR)
-        else:
-            subprocess.check_call(
-                ['git', 'clone',
-                 'https://salsa.debian.org/kernel-team/kernel-sec.git', '.'],
-                cwd=IMPORT_DIR)
+        # Create/update Git repositories
+        self.kernel_repo = GitRepo(KERNEL_REPO_DIR,
+                                   pull=False,  # Expect user to have handled this
+                                   verbose=self.config.verbose)
+
+        if self.config.update_repos:
+            GitRepo(IMPORT_DIR, uri=DEBIAN_KERNELSEC_REPO_URI, verbose=self.config.verbose).update()
 
     # --------------------------------------------------------------------------
 
     def main(self):
-
+        """Loop over Debian's issues, merge with our issues, and validate."""
         our_issues = set(kernel_sec.issue.get_list())
         their_issues = dict((os.path.basename(name), name) for name in
                             glob.glob(IMPORT_DIR + '/active/CVE-*'))
 
         # Also look at retired issues that we already track, but not the
         # huge number of historical ones
+        if self.config.verbose:
+            print("\nOur issues")
+
         for cve_id in our_issues:
+            if self.config.verbose > 1:
+                print(f"[{cve_id}]")
             if cve_id not in their_issues:
                 retired_name = IMPORT_DIR + '/retired/' + cve_id
                 if os.path.exists(retired_name):
                     their_issues[cve_id] = retired_name
 
+        if self.config.verbose:
+            print("\nTheir issues")
+
         for cve_id in their_issues:
+            if self.config.verbose > 1:
+                print(f"[{cve_id}]")
+
             their_filename = their_issues[cve_id]
             with open(their_filename) as f:
                 try:
@@ -145,27 +128,92 @@ class App:
                     print('Failed to parse %s' % their_filename, file=sys.stderr)
                     continue
 
+            changes = False
+
             if cve_id not in our_issues:
+                if self.config.verbose:
+                    print(f"{cve_id} not in ours")
                 # Copy theirs
                 ours = theirs
+                changes = True
             else:
                 # Check that it's good to start with, then merge into ours
                 ours = kernel_sec.issue.load(cve_id)
                 kernel_sec.issue.validate(ours)
-                if not kernel_sec.issue.merge_into(ours, theirs):
+                if kernel_sec.issue.merge_into(ours, theirs):
+                    changes = True
+
+            if self.update_introduced_by(cve_id, ours):
+                changes = True
+
+            if changes:
+                try:
+                    kernel_sec.issue.validate(ours)
+                except ValueError as e:
+                    print('%s: %s' % (their_filename, e), file=sys.stderr)
                     continue
 
-            try:
-                kernel_sec.issue.validate(ours)
-            except ValueError as e:
-                print('%s: %s' % (their_filename, e), file=sys.stderr)
+                kernel_sec.issue.save(cve_id, ours)
+
+    # --------------------------------------------------------------------------
+
+    def update_introduced_by(self, cve_id, issue):
+        """Update the 'introduced-by' section with Debian kernel release info."""
+        """Information is drawn from the Debian apt repos, and the Debian kernel git repo."""
+
+        # To dump 'introduced-by' content from all issues:
+        #
+        #    awk 'BEGIN{found=0};
+        #         /^introduced-by/{found=1; next};
+        #         /^ /{if (found == 1) print; next};
+        #         !/^ /{if (found == 1) {found=0; nextfile}}' issues/CVE*.yml
+
+        if 'introduced-by' not in issue:
+            if self.config.verbose > 2:
+                print(f"{cve_id} has no 'introduced-by' section")
+            return False
+
+        updated = False
+
+        for _, max_info in self.debian_dist_info.maxes.items():
+            dist = max_info["dist"]
+
+            if f"debian/{dist}" in issue['introduced-by']:
                 continue
 
-            kernel_sec.issue.save(cve_id, ours)
+            tag = max_info["tag"]
+            target_ref = strip_from_hyphen(tag)
+            version = version_from_vtag(tag)
+            stable_label = f"stable/{version[0]}.{version[1]}"
+
+            mainline_refs = None
+
+            # Prioritize relevant mainline stable branch
+            if stable_label in issue['introduced-by']:
+                mainline_refs = issue['introduced-by'][stable_label]
+            elif 'mainline' in issue['introduced-by']:
+                mainline_refs = issue['introduced-by']['mainline']
+
+            if not mainline_refs or mainline_refs == "never":
+                continue
+
+            if target_ref and self.kernel_repo.are_ancestors(mainline_refs, target_ref):
+                # Get the earliest Debian kernel to include the mainline ref(s)
+                mainline_next_tag = self.kernel_repo.get_next_tag_from_refs(mainline_refs)
+                ancestral_deb_rel = self.debian_kernel_releases.earliest(mainline_next_tag)
+
+                if ancestral_deb_rel:
+                    issue['introduced-by'][f"debian/{dist}"] = [f"version:debian/{ancestral_deb_rel}"]
+                    updated = True
+                else:
+                    print(f"{cve_id} : Can't find an earliest Debian release for '{mainline_next_tag}'?!")
+
+        return updated
 
     # --------------------------------------------------------------------------
 
     def load_debian_issue(self, cve_id, f):
+        """Parse the Debian CVE file."""
 
         deb_issue = deb822.Deb822(f)
         issue = {}
@@ -264,6 +312,7 @@ class App:
 
     @staticmethod
     def get_fixes(branch_name, branch_format, match):
+        """Extract refs or patches or just the version for fix(es)"""
 
         if branch_format == BranchFormat.STANDARD:
             if match.group('changerefs'):
@@ -305,9 +354,24 @@ class App:
 
         return None
 
+    # --------------------------------------------------------------------------
 
+    def get_config(self):
+        """Parse config from command line arguments.
+
+        Returns:
+            Argparse.Namespace: The config object
+        """
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--no-update-repos", dest="update_repos", action="store_false")
+        parser.set_defaults(update_repos=True)
+        parser.add_argument("-v", "--verbose", action="count", default=0)
+        return parser.parse_args()
 
 # ------------------------------------------------------------------------------
 
+
 if __name__ == '__main__':
-    App().main()
+    app = App()
+    app.main()
