@@ -109,8 +109,9 @@ def published_to_rejected(rejected_in_linux):
         cve_file = f"issues/{cve_id}.yml"
         if os.path.exists(cve_file):
             cve_data = update_cve_data(cve_file)
-        else:
-            cve_data = create_new_cve_data(rejected_in_linux[cve_id])
+        # do not track cve id which is already rejected
+        #else:
+        #    cve_data = create_new_cve_data(rejected_in_linux[cve_id])
 
         if cve_data:
             try:
