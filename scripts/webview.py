@@ -47,7 +47,7 @@ _LINKIFY_RE = re.compile(r'\b(?P<label>'
                          r')')
 
 
-@jinja2.evalcontextfilter
+@jinja2.pass_eval_context
 def _linkify(context, value):
     from markupsafe import escape, Markup
 
