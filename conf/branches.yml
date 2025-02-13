@@ -23,6 +23,11 @@
   git_remote: cip
   git_name: linux-4.19.y-cip-rt
   tag_regexp: '^v4\.19\.\d+-cip\d+-rt\d+$'
+- short_name: cip/4.19-st
+  base_ver: "4.19"
+  git_remote: cip
+  git_name: linux-4.19.y-st
+  tag_regexp: '^v4\.19\.\d+-cip\d+$'
 - short_name: cip/5.10
   base_ver: "5.10"
   git_remote: cip
