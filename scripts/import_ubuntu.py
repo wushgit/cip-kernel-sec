@@ -23,6 +23,7 @@ import sys
 
 import kernel_sec.branch
 import kernel_sec.issue
+import kernel_sec.version
 
 
 IMPORT_DIR = 'import/ubuntu'
@@ -369,15 +370,36 @@ def main(git_repo, remotes):
 
         find_commits(cve_id, theirs, git_repo, branches)
 
+        updated_names = []
         if cve_id not in our_issues:
+            if "fixed-by" in theirs:
+                updated_names.append("fixed-by")
+            if "introduced-by" in theirs:
+                updated_names.append("introduced-by")
+
             # Copy theirs
             ours = theirs
         else:
             # Check that it's good to start with, then merge into ours
             ours = kernel_sec.issue.load(cve_id)
             kernel_sec.issue.validate(ours)
+
+            try:
+                if ours["fixed-by"] != theirs["fixed-by"]:
+                    updated_names.append("fixed-by")
+                if ours["introduced-by"] != theirs["introduced-by"]:
+                    updated_names.append("introduced-by")
+            except KeyError:
+                pass
+
             if not kernel_sec.issue.merge_into(ours, theirs):
                 continue
+
+        for name in updated_names:
+            commits = ours[name]
+            fixed_versions = kernel_sec.version.find_versions(git_repo, ours, name)
+            if fixed_versions:
+                ours.update(fixed_versions)
 
         try:
             kernel_sec.issue.validate(ours)
