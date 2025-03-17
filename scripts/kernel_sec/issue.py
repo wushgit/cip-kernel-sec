@@ -73,6 +73,14 @@ def _validate_mapping_string(name, value):
             return
     raise ValueError('%s must be a mapping to strings' % name)
 
+def _validate_mapping_list(name, value):
+    if type(value) is dict:
+        for v in value.values():
+            if type(v) is not list:
+                break
+        else:
+            return
+    raise ValueError('%s must be a mapping to list' % name)
 
 def _validate_mapping_changes(name, value):
     if type(value) is dict:
@@ -118,7 +126,9 @@ _ALL_FIELDS = [
     ('reporters',       _validate_sequence_string),
     ('embargo-end',     _validate_datetime),
     ('introduced-by',   _validate_mapping_changes),
+    ('introduced-version',   _validate_mapping_list),
     ('fixed-by',        _validate_mapping_changes),
+    ('fixed-version',   _validate_mapping_list),
     ('fix-depends-on',  _validate_hashmapping_string),
     ('ignore',          _validate_mapping_string),
     ('tests',           _validate_sequence_string)
