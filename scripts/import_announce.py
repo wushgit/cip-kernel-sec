@@ -279,6 +279,12 @@ def load_cve_announce(f, branches, git_repo):
                 'cip/cip-kernel-sec': 'This CVE announce does not contain fixed commit in the mainline.',
             }
 
+    for name in ['fixed-by', 'introduced-by']:
+        if name in issue:
+            fixed_versions = kernel_sec.version.find_versions(git_repo, issue, name)
+            if fixed_versions:
+                issue.update(fixed_versions)
+
     return issue
 
 def find_published_cves():
