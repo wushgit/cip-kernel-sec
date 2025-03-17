@@ -16,6 +16,7 @@ import subprocess
 
 import kernel_sec.branch
 import kernel_sec.issue
+import kernel_sec.version
 
 
 RE_USE = {'hash': r'[0-9a-f]{40}'}
@@ -153,9 +154,11 @@ def main(git_repo, remotes, no_remote_update, debug=False):
     for cve_id in issues:
         issue = kernel_sec.issue.load(cve_id)
         changed = False
+        updated = []
         for name in ['introduced-by', 'fixed-by']:
             try:
                 commits = issue[name]
+                updated.append(name)
             except KeyError:
                 continue
             else:
@@ -164,6 +167,12 @@ def main(git_repo, remotes, no_remote_update, debug=False):
                                          commits, backports,
                                          debug_context=debug_context)
         if changed:
+            # if introduced-by or fixed-by is updated, check the fixed version
+            for name in updated:
+                commits = issue[name]
+                fixed_versions = kernel_sec.version.find_versions(git_repo, issue, name)
+                if fixed_versions:
+                    issue.update(fixed_versions)
             kernel_sec.issue.save(cve_id, issue)
 
 
