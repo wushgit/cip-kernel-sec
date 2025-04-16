@@ -27,70 +27,6 @@ IMPORT_DIR = 'import/linux-kernel-vulns'
 
 FIXES_TAG_PATTERN = r'Fixes: (.*)'
 
-# For get announce mail url in lore.kernel.org
-LORE_BASE_URL = "https://lore.kernel.org/linux-cve-announce"
-LORE_SEARCH_QUERY = "?q="
-LINK_PATTERN = r"^\d+\S+@\S+"
-
-class LoreHtmlParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-
-        self.start = True
-        self.link = None
-
-    def handle_starttag(self, tag, attrs):
-        if not tag == "a":
-            return
-
-        self.start = True
-        if len(attrs) > 0:
-            href, data = attrs[0]
-            if re.match(LINK_PATTERN, data):
-                if self.link is None:
-                    self.link = f"{LORE_BASE_URL}/{data}"
-
-    def handle_endtag(self, tag):
-        if tag == "a":
-            self.start = False
-
-def get_proxies():
-    https_proxy = None
-
-    if 'https_proxy' in os.environ:
-        https_proxy = os.environ['https_proxy']
-    elif 'HTTPS_PROXY' in os.environ:
-        https_proxy = os.environ['HTTPS_PROXY']
-    else:
-        return None
-
-    return {
-        'https': https_proxy,
-    }
-
-def get_lore_cve_announce_url(cve):
-    url = f"{LORE_BASE_URL}/{LORE_SEARCH_QUERY}{cve}"
-
-    proxies = get_proxies()
-    res = requests.get(url, proxies=proxies)
-
-    try:
-        res = requests.get(url, proxies=proxies, timeout=5)
-    except:
-        print(f"Failed to get announce mail url for {cve}")
-        return None
-
-    if not res.status_code == 200:
-        print(f"Failed to get page. http response {res.status_code}")
-        return None
-
-    html = res.text
-        
-    parser = LoreHtmlParser()
-    parser.feed(html)
-    time.sleep(1) # Wait sometime to not continuously access to lore.kernel.org
-    return parser.link
-
 def find_first_introduced_version(git_repo, commit_hash):
     res = subprocess.run(['git', 'tag', '--sort=taggerdate', '--contains', commit_hash, '-l', 'v*'],
                  capture_output=True, text=True,
@@ -375,17 +311,10 @@ def main(git_repo, new_cve_only, force_update_comment, target_cveid):
             if theirs is None:
                 continue
 
-            announce_url = get_lore_cve_announce_url(cve_id)
             if cve_id not in our_issues:
                 # New CVE
-                if announce_url is not None:
-                    theirs['references'].append(announce_url)
-
                 ours = theirs
             else:
-                if not announce_url is None and not announce_url in theirs['references']:
-                    theirs['references'].append(announce_url)
-
                 # Remove comment by cip/cip-kernel-sec from theirs to not modify old data
                 if not force_update_comment:
                     theirs.pop('comments', None)
