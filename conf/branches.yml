@@ -48,6 +48,11 @@
   git_remote: cip
   git_name: linux-6.1.y-cip-rt
   tag_regexp: '^v6\.1\.\d+-cip\d+-rt\d+$'
+- short_name: cip/6.12
+  base_ver: "6.12"
+  git_remote: cip
+  git_name: linux-6.12.y-cip
+  tag_regexp: '^v6\.12\.\d+-cip\d+$'
 - short_name: debian/stretch-security
   base_ver: "4.9"
   patch_queue: debian
