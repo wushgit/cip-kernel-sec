@@ -6,6 +6,9 @@
 # Public License, Version 3 or later. See http://www.gnu.org/copyleft/gpl.html
 # for details.
 
+# This script only checks mainline commit information from CVE announce.
+# Backport information can be imported by import_stable.py.
+
 import os
 import subprocess
 import glob
@@ -14,19 +17,33 @@ import sys
 import re
 import argparse
 
-import time
-import requests
 from html.parser import HTMLParser
 
 import kernel_sec.branch
 import kernel_sec.issue
 
-import pprint
-
 IMPORT_DIR = 'import/linux-kernel-vulns'
 
 FIXES_TAG_PATTERN = r'Fixes: (.*)'
 
+def check_commit_hash(commit_hash, git_repo):
+    cmd = ["git", "branch", "-r", "--contains", commit_hash, "torvalds/master"]
+
+    try:
+        result = subprocess.run(cmd, check=True, cwd=git_repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as e:
+        print(f"Error: {e}")
+        raise ValueError(f"Invalid commit hash: {commit_hash}")
+
+    return len(result.stdout.strip()) > 0
+
+def find_mainline_commit(commit_hashes, git_repo):
+    for h in commit_hashes:
+        ret = check_commit_hash(h, git_repo)
+        if ret:
+            # print(f"Found mainline commit: {h}")
+            return h
+        
 def find_first_introduced_version(git_repo, commit_hash):
     res = subprocess.run(['git', 'tag', '--sort=taggerdate', '--contains', commit_hash, '-l', 'v*'],
                  capture_output=True, text=True,
@@ -57,19 +74,6 @@ def run_git_rev_parse(git_repo, short_hash):
 
     return res.stdout.strip()
 
-def get_commit_subject(git_repo, commit_hash):
-    res = subprocess.run(['git', 'log', '-n', '1',
-                '--pretty="%s"',
-                commit_hash],
-                capture_output=True, text=True,
-                cwd=git_repo)
- 
-    if res.returncode:
-        #print(f"Couldn't get commit subject from {commit_hash}")
-        return ''
-
-    return res.stdout.strip()
-
 def get_fixes(git_repo, commit_hash):
     res = subprocess.run(['git', 'log', '-n', '1',
                 commit_hash],
@@ -85,15 +89,15 @@ def get_fixes(git_repo, commit_hash):
     if match:
         for line in match:
             tmp = line.split(' ')
-            fixes_hash = run_git_rev_parse(git_repo, tmp[0].strip())
-            if fixes_hash:
+            introduced_hash = run_git_rev_parse(git_repo, tmp[0].strip())
+            if introduced_hash:
                 fixes.append({
-                    'fixes_hash': fixes_hash,
+                    'introduced_hash': introduced_hash,
                     'subject': ' '.join(tmp[1:]).strip(),
                 })
         return fixes
 
-    return None
+    return []
 
 def load_cve_announce(f, branches, git_repo):
     data = json.load(f)
@@ -103,44 +107,28 @@ def load_cve_announce(f, branches, git_repo):
 
     versions = {}
 
-    # Get Introduced/Fixed commit information
+    # Get Fixed commit information
     affected = data['containers']['cna']['affected']
 
     if len(affected) > 2:
         print(f"{cve_id} has more than two entries in affected")
+    
+    fixed_commit_hashes= []
 
-    vuln_info = {}
+    versions = affected[0]['versions']
+    for version in versions:
+        if version["status"] == "affected":
+            if "lessThan" in version:
+                fixed_commit_hashes.append(version["lessThan"])
 
-    for i in range(len(affected)):
-        vuln_info[i] = []
-        
-        # CVE-2024-36907 doesn't contain versions in affected[1].
-        if not 'versions' in affected[i]:
-            continue
 
-        for j in range(len(affected[i]['versions'])):
-            versions = affected[i]['versions'][j]
-            if not 'versionType' in versions or versions['version'] == '0':
-                continue
+    mainline_fixed_commit = find_mainline_commit(fixed_commit_hashes, git_repo)
+    if not mainline_fixed_commit:
+        print(f"{cve_id} does not have mainline fixed commit")
+        print("Please check the CVE announcement manually.")
+        return None
 
-            d = {
-                'version': versions['version'],
-                'versionType': versions['versionType'],
-            }
-
-            if 'lessThan' in versions:
-                d['fixedVersion'] = versions['lessThan']
-            elif 'lessThanOrEqual' in versions:
-                d['fixedVersion'] = versions['lessThanOrEqual']
-            else:
-                print(f"{cve_id} is not contains lessThan/lessThanOrEqual attribute")
-
-            vuln_info[i].append(d)
-
-    #if not len(vuln_info[0]) == len(vuln_info[1]) or not len(vuln_info) == 2:
-    #    print(f"\r{cve_id} only affects to LTS kernel", end='')
-    #    pprint.pprint(vuln_info)
-    #    return None
+    mainline_fixed_version = find_first_introduced_version(git_repo, mainline_fixed_commit)
 
     track_target_versions = []
     for branch in branches: 
@@ -151,75 +139,47 @@ def load_cve_announce(f, branches, git_repo):
         'references': [
             f"https://www.cve.org/CVERecord?id={cve_id}",
         ],
-        'fixed-by': {},
+        'fixed-by': {
+            "mainline": [ mainline_fixed_commit ],
+        },
+        "fixed-version": {
+            "mainline": [ mainline_fixed_version ],
+        },
     }
 
     for url in data['containers']['cna']['references']:
         issue['references'].append(url['url'])
 
-    fixedin_mainline = False
+    mainline_introcued_commits = []
+    mainline_introduced_versions = []
+    comment = ""
 
-    for i in range(len(vuln_info[0])):
-        if i >= len(vuln_info[1]):
-            break
+    # Read fixes tag from mainline fixed commit.
+    # Then list all fixes commit information.
+    commit_info = get_fixes(git_repo, mainline_fixed_commit)
+    for ci in commit_info:
+        ver = find_first_introduced_version(git_repo, ci['introduced_hash'])
+        comment += f"Introduced by commit {ci['introduced_hash'][0:7]} {ci['subject']} in {ver}.\n"
+        mainline_introcued_commits.append(ci['introduced_hash'])
+        mainline_introduced_versions.append(ver)
 
-        # Get major and minor version string
-        version = '.'.join(vuln_info[1][i]['version'].split('.')[:2])
 
-        # Is this fixed in mainline?
-        if vuln_info[1][i]['versionType'] == 'original_commit_for_fix':
-            version = 'mainline'
-            fixedin_mainline = True
+    if not len(mainline_introcued_commits) == 0:
+        issue['introduced-by'] = {
+            "mainline": mainline_introcued_commits,
+        }
 
-        if version in track_target_versions:
-            if not version == 'mainline':
-                version = f"stable/{version}"
+        issue["introduced-version"] = {
+            "mainline": mainline_introduced_versions,
+        }
+    else:
+        comment += "Introduced commit is not determined."
 
-            issue['fixed-by'].update({ 
-                version: [ run_git_rev_parse(git_repo, vuln_info[0][i]['fixedVersion']) ]
-            })
+    comment += f"Fixed in {find_first_introduced_version(git_repo, mainline_fixed_commit)}."
 
-            # Get introduced commits from mainline.
-            # Other branchs can get it via import_stable.py
-            if version == 'mainline':
-                comment = ''
-                fixed_version = run_git_rev_parse(git_repo, vuln_info[0][i]['fixedVersion'])
-                fixes = get_fixes(git_repo, fixed_version)
-        
-                fixed_commits = []
-
-                # Fixes is tag is not found in commit log but CVE informaion has fixes commit.
-                # e.g. CVE-2021-46926
-                if fixes:
-                    for fix in fixes:
-                        fixed_commits.append(fix['fixes_hash'])
-                        tag = find_first_introduced_version(git_repo, fix['fixes_hash'])
-                        if tag:
-                            comment += f"Introduced by commit {fix['fixes_hash'][0:7]} {fix['subject']} in {tag}.\n"
- 
-                    issue['introduced-by'] = {
-                        version: fixed_commits,
-                    }
-                else:
-                    comment += 'There is no mention of the commit that introduced the bug in the CVE announcement.'
-
-                fixed_in_tag = find_first_introduced_version(git_repo, issue['fixed-by']['mainline'][0])
-                comment += f"Fixed in {fixed_in_tag}."
-
-                issue['comments'] = {
-                    'cip/cip-kernel-sec': comment
-                }
-
-        if not fixedin_mainline:
-            issue['comments'] = {
-                'cip/cip-kernel-sec': 'This CVE announce does not contain fixed commit in the mainline.',
-            }
-
-    for name in ['fixed-by', 'introduced-by']:
-        if name in issue:
-            fixed_versions = kernel_sec.version.find_versions(git_repo, issue, name)
-            if fixed_versions:
-                issue.update(fixed_versions)
+    issue['comments'] = {
+        'cip/cip-kernel-sec': comment,
+    }
 
     return issue
 
@@ -351,4 +311,8 @@ if __name__ == '__main__':
                         help='Only import specific CVS')
     args = parser.parse_args()
 
-    main(args.git_repo, args.new_cve_only, args.force_update_comment, args.target_cveid)
+    try:
+        main(args.git_repo, args.new_cve_only, args.force_update_comment, args.target_cveid)
+    except Exception as e:
+        print(f"Error: {e}")
+        exit(1)
