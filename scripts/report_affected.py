@@ -150,7 +150,8 @@ def main(git_repo, remotes, only_fixed_upstream,
                             branch['full_name'], []).append(cve_id)
                         break
                     if not cve_id in branch_issues.setdefault(branch['full_name'], []):
-                        branch_fixed.setdefault(branch['full_name'], []).append(cve_id)
+                        if not cve_id in branch_fixed.setdefault(branch['full_name'], []):
+                            branch_fixed[branch['full_name']].append(cve_id)
             else:
                 branch_fixed.setdefault(branch['full_name'], []).append(cve_id)
 
