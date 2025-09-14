@@ -8,7 +8,7 @@ import re
 import subprocess
 import yaml
 
-_RC_RE = re.compile('-rc(\d+)$')
+_RC_RE = re.compile(r'-rc(\d+)$')
 
 REGREX_STR_MAINLINE = re.compile(r"^v\d+\.\d+(?:\.\d+)?(?:-rc\d+)?$")
 REGREX_STR_CIP = re.compile(r"^v\d+\.\d+\.\d+-cip\d+$")
