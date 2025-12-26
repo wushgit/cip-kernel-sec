@@ -203,6 +203,7 @@ def merge_into(ours, theirs):
 
     merge_list('reporters')
     merge_commit_lists('introduced-by')
+    merge_commit_lists('introduced-version')
     merge_commit_lists('fixed-by')
 
     if 'ignore' in theirs:

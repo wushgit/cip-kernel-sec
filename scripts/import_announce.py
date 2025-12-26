@@ -99,6 +99,20 @@ def get_fixes(git_repo, commit_hash):
 
     return []
 
+def create_vulnerable_file_path(cve_id):
+    year = cve_id.split('-')[1]
+    return f"{IMPORT_DIR}/cve/published/{year}/{cve_id}.vulnerable"
+
+def check_exists_vulnerable_file(cve_id):
+    filepath = create_vulnerable_file_path(cve_id)
+    return os.path.exists(filepath)
+
+def read_vulnerable_file(cve_id):
+    filepath = create_vulnerable_file_path(cve_id)
+    with open(filepath) as f:
+        return f.read().strip()
+    return None
+
 def load_cve_announce(f, branches, git_repo):
     data = json.load(f)
 
@@ -154,15 +168,21 @@ def load_cve_announce(f, branches, git_repo):
     mainline_introduced_versions = []
     comment = ""
 
-    # Read fixes tag from mainline fixed commit.
-    # Then list all fixes commit information.
-    commit_info = get_fixes(git_repo, mainline_fixed_commit)
-    for ci in commit_info:
-        ver = find_first_introduced_version(git_repo, ci['introduced_hash'])
-        comment += f"Introduced by commit {ci['introduced_hash'][0:7]} {ci['subject']} in {ver}.\n"
-        mainline_introcued_commits.append(ci['introduced_hash'])
+    if check_exists_vulnerable_file(cve_id):
+        introduced_hash = read_vulnerable_file(cve_id)
+        ver = find_first_introduced_version(git_repo, introduced_hash)
+        comment += f"According to the .vulnerable file, this bug was introduced by commit {introduced_hash[0:7]} in {ver}.\n"
+        mainline_introcued_commits.append(introduced_hash)
         mainline_introduced_versions.append(ver)
-
+    else:
+        # Read fixes tag from mainline fixed commit.
+        # Then list all fixes commit information.
+        commit_info = get_fixes(git_repo, mainline_fixed_commit)
+        for ci in commit_info:
+            ver = find_first_introduced_version(git_repo, ci['introduced_hash'])
+            comment += f"Introduced by commit {ci['introduced_hash'][0:7]} {ci['subject']} in {ver}.\n"
+            mainline_introcued_commits.append(ci['introduced_hash'])
+            mainline_introduced_versions.append(ver)
 
     if not len(mainline_introcued_commits) == 0:
         issue['introduced-by'] = {
@@ -279,10 +299,18 @@ def main(git_repo, new_cve_only, force_update_comment, target_cveid):
                 if not force_update_comment:
                     theirs.pop('comments', None)
                 ours = kernel_sec.issue.load(cve_id)
-                kernel_sec.issue.validate(ours)
+
+                # if introduced commit information is changed, we use theirs data.
+                if "introduced-by" in ours and "introduced-by" in theirs:
+                    del ours["introduced-by"]
+
+                if "introduced-version" in ours and "introduced-version" in theirs:
+                    del ours["introduced-version"]
+
                 if not kernel_sec.issue.merge_into(ours, theirs):
                     continue
-            
+                kernel_sec.issue.validate(ours)
+
             try:
                 kernel_sec.issue.validate(ours)
             except ValueError as e:
